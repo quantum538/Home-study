@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RoutePath, RouteSearch } from '../components/AppShell';
+import { MarkdownWithMath } from '../components/MarkdownWithMath';
 import { useToast } from '../components/Toast';
 import { useStudy, type LearnerNote } from '../lib/store';
 import { DEFAULT_SUBJECT, O_LEVEL_SUBJECTS } from '../lib/subjects';
@@ -36,6 +37,7 @@ export function UploadsPage({ onNavigate }: UploadsPageProps) {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -262,31 +264,47 @@ export function UploadsPage({ onNavigate }: UploadsPageProps) {
           <div className="space-y-2.5">
             {learnerNotes.map((note) => {
               const Icon = note.kind === 'image' ? ImageIcon : FileText;
+              const isExpanded = expandedId === note.id;
               return (
                 <article
                   key={note.id}
-                  className="flex items-start gap-3 rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-soft"
+                  className="rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-soft"
                 >
-                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
-                    <Icon className="h-4 w-4" strokeWidth={1.8} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-semibold text-foreground">
-                      {note.title}
-                    </p>
-                    <p className="mt-0.5 truncate text-[12px] text-muted-foreground tabular-nums">
-                      {note.subject} · {note.fileName} · {(note.chars / 1000).toFixed(1)}k
-                      characters read
-                    </p>
+                  <div className="flex items-start gap-3">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
+                      <Icon className="h-4 w-4" strokeWidth={1.8} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-semibold text-foreground">
+                        {note.title}
+                      </p>
+                      <p className="mt-0.5 truncate text-[12px] text-muted-foreground tabular-nums">
+                        {note.subject} · {note.fileName} · {(note.chars / 1000).toFixed(1)}k
+                        characters read
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : note.id)}
+                      className="rounded-lg border border-border px-2.5 py-1 text-[12px] font-medium text-foreground transition-colors hover:bg-secondary whitespace-nowrap"
+                    >
+                      {isExpanded ? 'Hide text' : 'View text'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteLearnerNote(note.id)}
+                      aria-label="Remove this note"
+                      className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void deleteLearnerNote(note.id)}
-                    aria-label="Remove this note"
-                    className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  {isExpanded && (
+                    <MarkdownWithMath
+                      content={note.extractedText}
+                      className="mt-3 max-h-80 overflow-y-auto border-t border-border/60 pt-3 text-[13px]"
+                    />
+                  )}
                 </article>
               );
             })}
@@ -296,7 +314,12 @@ export function UploadsPage({ onNavigate }: UploadsPageProps) {
 
       {/* Add Note Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !uploading) setModalOpen(false);
+          }}
+        >
           <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-lift">
             <div className="flex items-start justify-between gap-2">
               <div>

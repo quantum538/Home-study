@@ -67,7 +67,7 @@ export function AssistantPage({ initialSearch, onNavigate }: AssistantPageProps)
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const handledInitialRef = useRef(false);
+  const lastHandledQRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -158,13 +158,14 @@ export function AssistantPage({ initialSearch, onNavigate }: AssistantPageProps)
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          if (value) {
+            buffer += decoder.decode(value, { stream: !done });
+          }
 
-          const lines = buffer.split('\n\n');
-          buffer = lines.pop() || '';
+          const blocks = buffer.split('\n\n');
+          buffer = done ? '' : blocks.pop() || '';
 
-          for (const block of lines) {
+          for (const block of blocks) {
             const dataLine = block
               .split('\n')
               .find((l) => l.startsWith('data: '));
@@ -199,6 +200,7 @@ export function AssistantPage({ initialSearch, onNavigate }: AssistantPageProps)
               finalAnswer = payload.answer;
             }
           }
+          if (done) break;
         }
       } else {
         const data = await res.json();
@@ -236,13 +238,13 @@ export function AssistantPage({ initialSearch, onNavigate }: AssistantPageProps)
   };
 
   useEffect(() => {
-    if (!handledInitialRef.current && initialSearch?.q) {
-      handledInitialRef.current = true;
+    if (initialSearch?.q && lastHandledQRef.current !== initialSearch.q) {
+      lastHandledQRef.current = initialSearch.q;
       const targetSubject = initialSearch.subject || DEFAULT_SUBJECT;
       setSubject(targetSubject);
       void sendQuestion(initialSearch.q, targetSubject, []);
     }
-  }, [initialSearch?.q]);
+  }, [initialSearch?.q, initialSearch?.subject]);
 
   const handleDrawDiagram = async () => {
     const conceptText =

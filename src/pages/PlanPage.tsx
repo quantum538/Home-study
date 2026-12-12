@@ -65,6 +65,18 @@ export function PlanPage() {
     setPerm(getNotificationPermission());
   }, []);
 
+  useEffect(() => {
+    if (!editOpen && !buildOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditOpen(false);
+        setBuildOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editOpen, buildOpen]);
+
   const openAddModal = () => {
     setEditingItem(null);
     setTitle('');
@@ -199,8 +211,18 @@ export function PlanPage() {
   const today = toIsoDate();
   const tomorrow = toIsoDate(new Date(Date.now() + 864e5));
 
-  const sections = useMemo(
-    () => [
+  const sections = useMemo(() => {
+    const earlierItems = planItems.filter((i) => i.planDate < today && i.status !== 'done');
+    const base = [
+      ...(earlierItems.length > 0
+        ? [
+            {
+              label: 'Earlier',
+              empty: '',
+              items: earlierItems,
+            },
+          ]
+        : []),
       {
         label: 'Today',
         empty: 'Nothing planned for today yet.',
@@ -221,9 +243,9 @@ export function PlanPage() {
         empty: 'Nothing finished yet.',
         items: planItems.filter((i) => i.status === 'done'),
       },
-    ],
-    [planItems, today, tomorrow],
-  );
+    ];
+    return base;
+  }, [planItems, today, tomorrow]);
 
   return (
     <div className="space-y-6">
@@ -283,12 +305,16 @@ export function PlanPage() {
           <button
             type="button"
             onClick={async () => {
-              const next = await Notification.requestPermission();
-              setPerm(next);
-              if (next === 'granted') {
-                toast.success('Reminders enabled');
-              } else {
-                toast.error('Notifications were blocked by the browser.');
+              try {
+                const next = await Notification.requestPermission();
+                setPerm(next);
+                if (next === 'granted') {
+                  toast.success('Reminders enabled');
+                } else {
+                  toast.error('Notifications were blocked by the browser.');
+                }
+              } catch {
+                toast.error('Browser notifications are unavailable here.');
               }
             }}
             className="rounded-xl border border-border bg-background px-3.5 py-2 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-secondary whitespace-nowrap"
@@ -392,7 +418,12 @@ export function PlanPage() {
 
       {/* Add / Edit Modal */}
       {editOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditOpen(false);
+          }}
+        >
           <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-lift">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -530,7 +561,12 @@ export function PlanPage() {
 
       {/* Build My Day Modal */}
       {buildOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBuildOpen(false);
+          }}
+        >
           <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-lift">
             <div className="flex items-start justify-between gap-2">
               <div>

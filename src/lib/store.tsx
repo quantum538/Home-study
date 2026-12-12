@@ -434,14 +434,15 @@ export function StudyProvider({ children }: { children: React.ReactNode }) {
           await loadFromFirestore(nextUser.uid);
         } catch (err) {
           console.error(err);
-          setLoadingData(false);
+          toast.error('Cloud sync unavailable', 'Loaded your local workspace instead.');
+          loadFromGuest();
         }
       } else {
         loadFromGuest();
       }
     });
     return unsub;
-  }, [loadFromFirestore, loadFromGuest]);
+  }, [loadFromFirestore, loadFromGuest, toast]);
 
   const signIn = useCallback(async () => {
     try {

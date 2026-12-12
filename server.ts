@@ -27,6 +27,139 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function isTransientAiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('500') ||
+    msg.includes('INTERNAL') ||
+    msg.includes('high demand') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNRESET')
+  );
+}
+
+function formatAiError(err: unknown, fallback = 'Request failed. Please try again.'): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw) return fallback;
+  if (raw.includes('GEMINI_API_KEY')) return raw;
+  if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+    return 'Check your Gemini API key in Settings > Secrets.';
+  }
+  if (raw.includes('503') || raw.includes('UNAVAILABLE') || raw.includes('high demand')) {
+    return 'The AI service is temporarily busy. Please try again in a few seconds.';
+  }
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
+    return 'API quota reached right now. Please wait a moment or check Settings > Secrets.';
+  }
+  // If raw is a JSON blob from the SDK, unwrap its inner message cleanly
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed?.error?.message) return parsed.error.message;
+    } catch {
+      // ignore
+    }
+  }
+  return raw;
+}
+
+function safeParseJson<T>(raw: string | undefined, fallback: T): T {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return fallback;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: {
+    preferredModel: string;
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    config?: Record<string, unknown>;
+  },
+) {
+  const altModel = params.preferredModel === MODEL_FAST ? MODEL_TEXT : MODEL_FAST;
+  const attempts: Array<{ model: string; level: ThinkingLevel; delayMs: number }> = [
+    {
+      model: params.preferredModel,
+      level: params.preferredModel === MODEL_FAST ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+      delayMs: 0,
+    },
+    {
+      model: altModel,
+      level: altModel === MODEL_FAST ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+      delayMs: 350,
+    },
+    {
+      model: params.preferredModel,
+      level: params.preferredModel === MODEL_FAST ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+      delayMs: 800,
+    },
+  ];
+
+  let lastErr: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, attempt.delayMs));
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents,
+        config: {
+          ...(params.config || {}),
+          thinkingConfig: { thinkingLevel: attempt.level },
+        },
+      });
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientAiError(err)) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function streamWithRetry(
+  ai: GoogleGenAI,
+  params: {
+    contents: Parameters<GoogleGenAI['models']['generateContentStream']>[0]['contents'];
+    systemInstruction: string;
+  },
+) {
+  try {
+    return await ai.models.generateContentStream({
+      model: MODEL_FAST,
+      contents: params.contents,
+      config: {
+        systemInstruction: params.systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
+  } catch (err) {
+    if (!isTransientAiError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 300));
+    return await ai.models.generateContentStream({
+      model: MODEL_TEXT,
+      contents: params.contents,
+      config: {
+        systemInstruction: params.systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+  }
+}
+
 function sanitizeSvg(rawSvg: string): string {
   let svg = rawSvg.trim();
   const startIdx = svg.indexOf('<svg');
@@ -223,21 +356,55 @@ async function startServer() {
         res.setHeader('Connection', 'keep-alive');
         res.flushHeaders?.();
 
-        const streamResponse = await ai.models.generateContentStream({
-          model: MODEL_FAST,
-          contents: [...conversationHistory, { role: 'user', parts: currentParts }],
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          },
-        });
-
+        const baseContents = [...conversationHistory, { role: 'user', parts: currentParts }];
         let fullText = '';
-        for await (const chunk of streamResponse) {
-          const piece = chunk.text || '';
-          if (piece) {
-            fullText += piece;
-            res.write(`data: ${JSON.stringify({ chunk: piece })}\n\n`);
+
+        try {
+          const streamResponse = await streamWithRetry(ai, {
+            contents: baseContents,
+            systemInstruction,
+          });
+          for await (const chunk of streamResponse) {
+            const piece = chunk.text || '';
+            if (piece) {
+              fullText += piece;
+              res.write(`data: ${JSON.stringify({ chunk: piece })}\n\n`);
+            }
+          }
+        } catch (streamErr) {
+          if (!isTransientAiError(streamErr)) {
+            throw streamErr;
+          }
+          await new Promise((r) => setTimeout(r, 300));
+          const fallbackContents = fullText.trim()
+            ? [
+                ...baseContents,
+                { role: 'model', parts: [{ text: fullText }] },
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: 'Continue seamlessly from the exact point where you stopped, without repeating earlier sentences.',
+                    },
+                  ],
+                },
+              ]
+            : baseContents;
+
+          const fallbackStream = await ai.models.generateContentStream({
+            model: MODEL_TEXT,
+            contents: fallbackContents,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          for await (const chunk of fallbackStream) {
+            const piece = chunk.text || '';
+            if (piece) {
+              fullText += piece;
+              res.write(`data: ${JSON.stringify({ chunk: piece })}\n\n`);
+            }
           }
         }
 
@@ -249,13 +416,10 @@ async function startServer() {
         return res.end();
       }
 
-      const response = await ai.models.generateContent({
-        model: MODEL_FAST,
+      const response = await generateWithRetry(ai, {
+        preferredModel: MODEL_FAST,
         contents: [...conversationHistory, { role: 'user', parts: currentParts }],
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        },
+        config: { systemInstruction },
       });
 
       const answer = response.text?.trim();
@@ -265,7 +429,7 @@ async function startServer() {
 
       res.json({ answer });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Assistant request failed.';
+      const message = formatAiError(err, 'Assistant request failed.');
       if (wantStream && res.headersSent) {
         res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
         return res.end();
@@ -283,8 +447,8 @@ async function startServer() {
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_TEXT,
+      const response = await generateWithRetry(ai, {
+        preferredModel: MODEL_TEXT,
         contents: `Create a clean, textbook-grade educational SVG diagram illustrating "${concept.trim()}" for Uganda O-Level ${subject}.`,
         config: {
           systemInstruction: [
@@ -305,11 +469,10 @@ async function startServer() {
             },
             required: ['caption', 'svg'],
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const parsed = safeParseJson<{ caption?: string; svg?: string }>(response.text, {});
       const cleanSvg = sanitizeSvg(String(parsed.svg || ''));
 
       res.json({
@@ -317,7 +480,7 @@ async function startServer() {
         svg: cleanSvg,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Diagram generation failed.';
+      const message = formatAiError(err, 'Diagram generation failed.');
       res.status(500).json({ error: message });
     }
   });
@@ -331,8 +494,8 @@ async function startServer() {
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_FAST,
+      const response = await generateWithRetry(ai, {
+        preferredModel: MODEL_FAST,
         contents: `Write complete, plain-language Uganda O-Level (${subject}) study notes for: "${concept.trim()}".`,
         config: {
           systemInstruction: [
@@ -355,11 +518,10 @@ async function startServer() {
             },
             required: ['title', 'content'],
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const parsed = safeParseJson<{ title?: string; content?: string }>(response.text, {});
       if (!parsed.title || !parsed.content) {
         return res.status(502).json({ error: 'Notes could not be generated cleanly.' });
       }
@@ -373,7 +535,7 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not generate study notes.';
+      const message = formatAiError(err, 'Could not generate study notes.');
       res.status(500).json({ error: message });
     }
   });
@@ -391,8 +553,8 @@ async function startServer() {
       const totalMins = Math.max(30, Math.min(360, Number(minutesAvailable) || 120));
       const ai = getAiClient();
 
-      const response = await ai.models.generateContent({
-        model: MODEL_FAST,
+      const response = await generateWithRetry(ai, {
+        preferredModel: MODEL_FAST,
         contents: [
           `Draft a realistic today study plan for a Uganda O-Level learner.`,
           `Subjects: ${subjects.slice(0, 4).join(', ')}.`,
@@ -422,11 +584,10 @@ async function startServer() {
               required: ['title', 'subject', 'startTime', 'durationMinutes', 'focusNote'],
             },
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         },
       });
 
-      const blocks = JSON.parse((response.text ?? '[]').trim());
+      const blocks = safeParseJson<Array<Record<string, unknown>>>(response.text, []);
       if (!Array.isArray(blocks) || blocks.length === 0) {
         return res.status(502).json({ error: 'Could not draft a study plan.' });
       }
@@ -446,7 +607,7 @@ async function startServer() {
 
       res.json({ blocks: normalized });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Plan drafting failed.';
+      const message = formatAiError(err, 'Plan drafting failed.');
       res.status(500).json({ error: message });
     }
   });
@@ -546,8 +707,8 @@ async function startServer() {
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_FAST,
+      const response = await generateWithRetry(ai, {
+        preferredModel: MODEL_FAST,
         contents: [
           `Select up to 6 genuinely relevant, embeddable video lessons from these real YouTube results for a Ugandan learner studying "${cleanConcept}" in ${subject} under Uganda's New O-Level Competency-Based Curriculum (NCDC / CBC / UCE, S1–S4).`,
           JSON.stringify(embeddable),
@@ -573,15 +734,12 @@ async function startServer() {
               required: ['video_id', 'why', 'description'],
             },
           },
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         },
       });
 
-      const curated = JSON.parse((response.text ?? '[]').trim()) as Array<{
-        video_id: string;
-        why: string;
-        description: string;
-      }>;
+      const curated = safeParseJson<
+        Array<{ video_id: string; why: string; description: string }>
+      >(response.text, []);
 
       const byId = new Map(embeddable.map((c) => [c.video_id, c]));
       const videos = curated
@@ -616,7 +774,7 @@ async function startServer() {
 
       res.json({ videos: finalVideos });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Video search failed.';
+      const message = formatAiError(err, 'Video search failed.');
       res.status(500).json({ error: message });
     }
   });
@@ -648,8 +806,8 @@ async function startServer() {
         extractedText = textContent.trim();
       } else if (base64 && mimeType) {
         const ai = getAiClient();
-        const response = await ai.models.generateContent({
-          model: MODEL_FAST,
+        const response = await generateWithRetry(ai, {
+          preferredModel: MODEL_FAST,
           contents: {
             parts: [
               {
@@ -662,9 +820,6 @@ async function startServer() {
                 text: 'Transcribe and extract all legible study text, headings, formulas, and definitions from this student note or handout cleanly in Markdown. Do not invent content that is not present.',
               },
             ],
-          },
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           },
         });
         extractedText = (response.text || '').trim();
@@ -691,7 +846,7 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Could not read that file.';
+      const message = formatAiError(err, 'Could not read that file.');
       res.status(500).json({ error: message });
     }
   });
@@ -750,15 +905,12 @@ async function startServer() {
         searchMode = 'curriculum_fallback';
         searchNotice =
           'Google Search grounding reached its free-tier quota on the current API key (select a billing-enabled key in Settings > Secrets for live Google Search sources). Showing UNEB new-curriculum practice scenarios instead.';
-        response = await ai.models.generateContent({
-          model: MODEL_TEXT,
+        response = await generateWithRetry(ai, {
+          preferredModel: MODEL_TEXT,
           contents: [
             `Generate 3 to 4 authentic UNEB UCE O-Level New Curriculum (NCDC Competency-Based Curriculum, S1–S4) scenario items and expected responses on "${cleanTopic}" in ${subject}.`,
           ].join('\n\n'),
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            systemInstruction,
-          },
+          config: { systemInstruction },
         });
       }
 
@@ -837,7 +989,7 @@ async function startServer() {
         searchNotice,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Scenario search failed.';
+      const message = formatAiError(err, 'Scenario search failed.');
       res.status(500).json({ error: message });
     }
   });

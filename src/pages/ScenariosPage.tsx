@@ -45,7 +45,7 @@ export function ScenariosPage({ initialSearch }: ScenariosPageProps) {
     null,
   );
   const [revealedGuides, setRevealedGuides] = useState<Record<number, boolean>>({});
-  const handledInitialRef = useRef(false);
+  const lastHandledTopicRef = useRef<string | undefined>(undefined);
 
   const searchScenarios = async (targetTopic = topic, targetSubject = subject) => {
     const clean = targetTopic.trim();
@@ -90,11 +90,14 @@ export function ScenariosPage({ initialSearch }: ScenariosPageProps) {
 
   useEffect(() => {
     const initialTopic = initialSearch?.concept || initialSearch?.q;
-    if (!handledInitialRef.current && initialTopic) {
-      handledInitialRef.current = true;
-      void searchScenarios(initialTopic, initialSearch?.subject || DEFAULT_SUBJECT);
+    if (initialTopic && lastHandledTopicRef.current !== initialTopic) {
+      lastHandledTopicRef.current = initialTopic;
+      const targetSubject = initialSearch?.subject || DEFAULT_SUBJECT;
+      setTopic(initialTopic);
+      setSubject(targetSubject);
+      void searchScenarios(initialTopic, targetSubject);
     }
-  }, [initialSearch?.concept, initialSearch?.q]);
+  }, [initialSearch?.concept, initialSearch?.q, initialSearch?.subject]);
 
   const toggleGuide = (idx: number) => {
     setRevealedGuides((prev) => ({ ...prev, [idx]: !prev[idx] }));

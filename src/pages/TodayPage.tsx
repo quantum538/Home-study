@@ -3,9 +3,11 @@ import {
   ArrowUpRight,
   CalendarDays,
   CalendarPlus,
+  CalendarRange,
   CheckCircle2,
   Circle,
   CirclePlay,
+  ClipboardList,
   FileText,
   Sparkles,
   Youtube,
@@ -42,16 +44,28 @@ const SECTION_CARDS: Array<{
     text: 'Plan each day in realistic blocks and get reminded at study time.',
   },
   {
+    to: '/timetable',
+    icon: CalendarRange,
+    title: 'Timetable',
+    text: 'Set repeating weekly study slots that alert you at start time.',
+  },
+  {
     to: '/videos',
     icon: Youtube,
     title: 'Video lessons',
-    text: 'Recommended lessons that play right inside Home Study.',
+    text: 'Recent Uganda O-Level lessons that play right inside Home Study.',
   },
   {
     to: '/notes',
     icon: FileText,
     title: 'Study notes',
     text: 'Search notes for any concept and download them as a PDF.',
+  },
+  {
+    to: '/scenarios',
+    icon: ClipboardList,
+    title: 'UNEB scenarios',
+    text: 'Gather new-curriculum scenario items with scoring guides and PDF export.',
   },
 ];
 
@@ -206,7 +220,7 @@ export function TodayPage({ onNavigate }: TodayPageProps) {
         <h2 className="mb-3 text-[12px] font-semibold tracking-[0.06em] text-muted-foreground">
           Sections
         </h2>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {SECTION_CARDS.map(({ to, icon: Icon, title, text }) => (
             <button
               key={to}

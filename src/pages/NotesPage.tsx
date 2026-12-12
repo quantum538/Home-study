@@ -18,7 +18,7 @@ export function NotesPage({ initialSearch }: NotesPageProps) {
   const [concept, setConcept] = useState(initialSearch?.concept || '');
   const [subject, setSubject] = useState<string>(initialSearch?.subject || DEFAULT_SUBJECT);
   const [busy, setBusy] = useState(false);
-  const handledInitialRef = useRef(false);
+  const lastHandledConceptRef = useRef<string | undefined>(undefined);
 
   const generateNotes = async (targetConcept = concept, targetSubject = subject) => {
     const clean = targetConcept.trim();
@@ -55,11 +55,14 @@ export function NotesPage({ initialSearch }: NotesPageProps) {
   };
 
   useEffect(() => {
-    if (!handledInitialRef.current && initialSearch?.concept) {
-      handledInitialRef.current = true;
-      void generateNotes(initialSearch.concept, initialSearch.subject || DEFAULT_SUBJECT);
+    if (initialSearch?.concept && lastHandledConceptRef.current !== initialSearch.concept) {
+      lastHandledConceptRef.current = initialSearch.concept;
+      const targetSubject = initialSearch.subject || DEFAULT_SUBJECT;
+      setConcept(initialSearch.concept);
+      setSubject(targetSubject);
+      void generateNotes(initialSearch.concept, targetSubject);
     }
-  }, [initialSearch?.concept]);
+  }, [initialSearch?.concept, initialSearch?.subject]);
 
   return (
     <div className="space-y-6">

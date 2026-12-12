@@ -40,7 +40,7 @@ export function VideosPage({ initialSearch }: VideosPageProps) {
   const [busy, setBusy] = useState(false);
   const [activeVideo, setActiveVideo] = useState<VideoLesson | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
-  const handledInitialRef = useRef(false);
+  const lastHandledConceptRef = useRef<string | undefined>(undefined);
 
   const searchVideos = async (targetConcept = concept, targetSubject = subject) => {
     const clean = targetConcept.trim();
@@ -75,11 +75,23 @@ export function VideosPage({ initialSearch }: VideosPageProps) {
   };
 
   useEffect(() => {
-    if (!handledInitialRef.current && initialSearch?.concept) {
-      handledInitialRef.current = true;
-      void searchVideos(initialSearch.concept, initialSearch.subject || DEFAULT_SUBJECT);
+    if (initialSearch?.concept && lastHandledConceptRef.current !== initialSearch.concept) {
+      lastHandledConceptRef.current = initialSearch.concept;
+      const targetSubject = initialSearch.subject || DEFAULT_SUBJECT;
+      setConcept(initialSearch.concept);
+      setSubject(targetSubject);
+      void searchVideos(initialSearch.concept, targetSubject);
     }
-  }, [initialSearch?.concept]);
+  }, [initialSearch?.concept, initialSearch?.subject]);
+
+  useEffect(() => {
+    if (!activeVideo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveVideo(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeVideo]);
 
   const handleSaveCard = async (v: VideoLesson) => {
     await saveVideoCard({
@@ -321,7 +333,12 @@ export function VideosPage({ initialSearch }: VideosPageProps) {
 
       {/* Embedded Video Player Modal */}
       {activeVideo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/60 p-4 backdrop-blur-xs">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveVideo(null);
+          }}
+        >
           <div className="w-full max-w-3xl overflow-hidden rounded-2xl border border-border bg-card shadow-lift">
             <div className="flex items-center justify-between border-b border-border px-4 py-3">
               <h2 className="truncate font-display text-[15px] font-semibold text-foreground">
