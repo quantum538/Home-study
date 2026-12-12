@@ -1,0 +1,6 @@
+{
+  "name": "Home Study",
+  "description": "A study companion for Uganda's O-Level new curriculum: concept-first explanations, daily study plans, weekly timetables, video lessons, and downloadable notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
